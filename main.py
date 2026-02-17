@@ -1,4 +1,5 @@
 import math
+import random
 from pathlib import Path
 from array import array
 import pygame
@@ -11,7 +12,7 @@ FIELD_MARGIN = int(20 * SCALE)
 ENDZONE_WIDTH = int(120 * SCALE)
 ENDZONE_X = WIDTH - ENDZONE_WIDTH
 
-PLAYER_A_SIZE = int(64 * SCALE)
+PLAYER_A_SIZE = int(64 * SCALE * 1.2)
 PLAYER_B_W = int(PLAYER_A_SIZE * 1.25)
 PLAYER_B_H = int(PLAYER_A_SIZE * 1.25)
 PLAYER_B_HITBOX = int(PLAYER_B_W * 0.70)
@@ -27,6 +28,9 @@ RED = (214, 31, 31)
 YELLOW = (255, 235, 59)
 SAMPLE_RATE = 44100
 B_ANIM_FRAME_MS = 250
+POWERUP_SIZE = 24
+POWERUP_SPEED_MULT = 5
+POWERUP_COLOR = (255, 196, 64)
 
 
 class Game:
@@ -48,13 +52,13 @@ class Game:
 
         self.a_x = 0.0
         self.a_y = 0.0
-        self.b_x = 0.0
-        self.b_y = 0.0
+        self.level = 1
+        self.defender_count = 1
+        self.defenders = []
         self.a_is_bitten = False
-        self.b_anim_index = 0
-        self.b_anim_timer_ms = 0.0
-        self.b_is_moving = False
-        self.b_face_left = True
+        self.a_speed_mult = 1.0
+        self.powerup_active = False
+        self.powerup_rect = pygame.Rect(0, 0, POWERUP_SIZE, POWERUP_SIZE)
         self.reset_positions()
 
     def load_sprites(self) -> None:
@@ -129,17 +133,49 @@ class Game:
         self.a_x = FIELD_MARGIN + int(40 * SCALE)
         self.a_y = (HEIGHT - self.a_h) / 2
 
-        self.b_x = ENDZONE_X - int(80 * SCALE)
-        self.b_y = (HEIGHT - PLAYER_B_H) / 2
+        self.spawn_defenders()
 
         self.round_over = False
         self.message = ""
         self.reset_at_ms = 0
         self.a_is_bitten = False
-        self.b_anim_index = 0
-        self.b_anim_timer_ms = 0.0
-        self.b_is_moving = False
-        self.b_face_left = True
+        self.a_speed_mult = 1.0
+        self.spawn_powerup()
+
+    def spawn_defenders(self) -> None:
+        self.defenders = []
+        x_base = ENDZONE_X - int(80 * SCALE)
+        min_y = FIELD_MARGIN
+        max_y = HEIGHT - FIELD_MARGIN - PLAYER_B_H
+
+        if self.defender_count <= 1:
+            y_positions = [(HEIGHT - PLAYER_B_H) / 2]
+        else:
+            step = (max_y - min_y) / (self.defender_count - 1)
+            y_positions = [min_y + i * step for i in range(self.defender_count)]
+
+        for i, y in enumerate(y_positions):
+            x = x_base + (int(24 * SCALE) if i % 2 else 0)
+            x = max(FIELD_MARGIN, min(x, WIDTH - FIELD_MARGIN - PLAYER_B_W))
+            self.defenders.append(
+                {
+                    "x": float(x),
+                    "y": float(y),
+                    "anim_index": 0,
+                    "anim_timer_ms": 0.0,
+                    "is_moving": False,
+                    "face_left": True,
+                }
+            )
+
+    def spawn_powerup(self) -> None:
+        left = FIELD_MARGIN
+        right = ENDZONE_X - POWERUP_SIZE
+        top = FIELD_MARGIN
+        bottom = HEIGHT - FIELD_MARGIN - POWERUP_SIZE
+        self.powerup_rect.x = random.randint(left, max(left, right))
+        self.powerup_rect.y = random.randint(top, max(top, bottom))
+        self.powerup_active = True
 
     def run(self) -> None:
         running = True
@@ -182,8 +218,9 @@ class Game:
             mag = math.hypot(dx, dy)
             dx /= mag
             dy /= mag
-            self.a_x += dx * PLAYER_A_SPEED * dt
-            self.a_y += dy * PLAYER_A_SPEED * dt
+            speed = PLAYER_A_SPEED * self.a_speed_mult
+            self.a_x += dx * speed * dt
+            self.a_y += dy * speed * dt
 
         self.a_x = max(FIELD_MARGIN, min(self.a_x, WIDTH - FIELD_MARGIN - self.a_w))
         self.a_y = max(FIELD_MARGIN, min(self.a_y, HEIGHT - FIELD_MARGIN - self.a_h))
@@ -191,36 +228,39 @@ class Game:
     def update_player_b(self, dt: float) -> None:
         ax_center = self.a_x + self.a_w / 2
         ay_center = self.a_y + self.a_h / 2
-        bx_center = self.b_x + PLAYER_B_W / 2
-        by_center = self.b_y + PLAYER_B_H / 2
+        for defender in self.defenders:
+            bx_center = defender["x"] + PLAYER_B_W / 2
+            by_center = defender["y"] + PLAYER_B_H / 2
 
-        dx = ax_center - bx_center
-        dy = ay_center - by_center
-        dist = math.hypot(dx, dy)
-        if dist > 0:
-            dx /= dist
-            dy /= dist
-            self.b_x += dx * PLAYER_B_SPEED * dt
-            self.b_y += dy * PLAYER_B_SPEED * dt
-            self.b_face_left = dx < 0
+            dx = ax_center - bx_center
+            dy = ay_center - by_center
+            dist = math.hypot(dx, dy)
+            if dist > 0:
+                dx /= dist
+                dy /= dist
+                defender["x"] += dx * PLAYER_B_SPEED * dt
+                defender["y"] += dy * PLAYER_B_SPEED * dt
+                defender["face_left"] = dx < 0
 
-        self.b_x = max(FIELD_MARGIN, min(self.b_x, WIDTH - FIELD_MARGIN - PLAYER_B_W))
-        self.b_y = max(FIELD_MARGIN, min(self.b_y, HEIGHT - FIELD_MARGIN - PLAYER_B_H))
-        self.b_is_moving = dist > 0.5
-        self.update_player_b_animation(dt)
+            defender["x"] = max(FIELD_MARGIN, min(defender["x"], WIDTH - FIELD_MARGIN - PLAYER_B_W))
+            defender["y"] = max(FIELD_MARGIN, min(defender["y"], HEIGHT - FIELD_MARGIN - PLAYER_B_H))
+            defender["is_moving"] = dist > 0.5
+            self.update_player_b_animation(defender, dt)
 
-    def update_player_b_animation(self, dt: float) -> None:
-        if not self.b_is_moving:
-            self.b_anim_index = 0
-            self.b_anim_timer_ms = 0.0
+    def update_player_b_animation(self, defender: dict, dt: float) -> None:
+        if not defender["is_moving"]:
+            defender["anim_index"] = 0
+            defender["anim_timer_ms"] = 0.0
             return
 
-        self.b_anim_timer_ms += dt * 1000.0
-        while self.b_anim_timer_ms >= B_ANIM_FRAME_MS:
-            self.b_anim_timer_ms -= B_ANIM_FRAME_MS
-            self.b_anim_index = (self.b_anim_index + 1) % len(self.b_frames_right)
+        defender["anim_timer_ms"] += dt * 1000.0
+        while defender["anim_timer_ms"] >= B_ANIM_FRAME_MS:
+            defender["anim_timer_ms"] -= B_ANIM_FRAME_MS
+            defender["anim_index"] = (defender["anim_index"] + 1) % len(self.b_frames_right)
 
     def check_events(self) -> None:
+        self.check_powerup_collection()
+
         if self.a_x + self.a_w >= ENDZONE_X:
             self.end_round("TOUCHDOWN", 1200)
             return
@@ -228,25 +268,45 @@ class Game:
         if self.is_collision():
             self.end_round("TACKLED", 1000)
 
+    def check_powerup_collection(self) -> None:
+        if not self.powerup_active:
+            return
+
+        a_hitbox = pygame.Rect(
+            int(self.a_x + (self.a_w - PLAYER_A_HITBOX) / 2),
+            int(self.a_y + (self.a_h - PLAYER_A_HITBOX) / 2),
+            PLAYER_A_HITBOX,
+            PLAYER_A_HITBOX,
+        )
+        if a_hitbox.colliderect(self.powerup_rect):
+            self.powerup_active = False
+            self.a_speed_mult = POWERUP_SPEED_MULT
+
     def is_collision(self) -> bool:
         a_hitbox_x = self.a_x + (self.a_w - PLAYER_A_HITBOX) / 2
         a_hitbox_y = self.a_y + (self.a_h - PLAYER_A_HITBOX) / 2
-        b_hitbox_x = self.b_x + (PLAYER_B_W - PLAYER_B_HITBOX) / 2
-        b_hitbox_y = self.b_y + (PLAYER_B_H - PLAYER_B_HITBOX) / 2
-
-        return (
-            a_hitbox_x < b_hitbox_x + PLAYER_B_HITBOX
-            and a_hitbox_x + PLAYER_A_HITBOX > b_hitbox_x
-            and a_hitbox_y < b_hitbox_y + PLAYER_B_HITBOX
-            and a_hitbox_y + PLAYER_A_HITBOX > b_hitbox_y
-        )
+        for defender in self.defenders:
+            b_hitbox_x = defender["x"] + (PLAYER_B_W - PLAYER_B_HITBOX) / 2
+            b_hitbox_y = defender["y"] + (PLAYER_B_H - PLAYER_B_HITBOX) / 2
+            if (
+                a_hitbox_x < b_hitbox_x + PLAYER_B_HITBOX
+                and a_hitbox_x + PLAYER_A_HITBOX > b_hitbox_x
+                and a_hitbox_y < b_hitbox_y + PLAYER_B_HITBOX
+                and a_hitbox_y + PLAYER_A_HITBOX > b_hitbox_y
+            ):
+                return True
+        return False
 
     def end_round(self, text: str, delay_ms: int) -> None:
         self.round_over = True
         self.message = text
         self.reset_at_ms = pygame.time.get_ticks() + delay_ms
         self.a_is_bitten = (text == "TACKLED")
-        self.b_is_moving = False
+        if text == "TOUCHDOWN":
+            self.level += 1
+            self.defender_count += 1
+        for defender in self.defenders:
+            defender["is_moving"] = False
         if self.sound_on:
             if text == "TOUCHDOWN" and self.touchdown_sound is not None:
                 self.touchdown_sound.play()
@@ -283,11 +343,22 @@ class Game:
 
         a_sprite = self.a_sprite_bitten if self.a_is_bitten else self.a_sprite_full
         self.screen.blit(a_sprite, (int(self.a_x), int(self.a_y)))
-        b_frames = self.b_frames_left if self.b_face_left else self.b_frames_right
-        self.screen.blit(b_frames[self.b_anim_index], (int(self.b_x), int(self.b_y)))
+        for defender in self.defenders:
+            b_frames = self.b_frames_left if defender["face_left"] else self.b_frames_right
+            self.screen.blit(b_frames[defender["anim_index"]], (int(defender["x"]), int(defender["y"])))
+
+        if self.powerup_active:
+            pygame.draw.rect(self.screen, POWERUP_COLOR, self.powerup_rect, border_radius=5)
+            pygame.draw.rect(self.screen, WHITE, self.powerup_rect, width=2, border_radius=5)
+            cx, cy = self.powerup_rect.center
+            arm = 7
+            pygame.draw.line(self.screen, WHITE, (cx - arm, cy), (cx + arm, cy), width=3)
+            pygame.draw.line(self.screen, WHITE, (cx, cy - arm), (cx, cy + arm), width=3)
 
         debug = self.font_small.render(f"bitten={self.a_is_bitten}", True, WHITE)
         self.screen.blit(debug, (FIELD_MARGIN + 4, FIELD_MARGIN + 4))
+        level_text = self.font_small.render(f"Level {self.level}", True, WHITE)
+        self.screen.blit(level_text, (WIDTH - FIELD_MARGIN - level_text.get_width(), FIELD_MARGIN + 4))
 
         if self.round_over and self.message:
             msg = self.font.render(self.message, True, YELLOW)
